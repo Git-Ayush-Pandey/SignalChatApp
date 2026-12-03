@@ -1,12 +1,12 @@
 # Quantum-Secure Signal Protocol End-to-End Encrypted Chat Application
 
-A complete, production-grade one-to-one messaging application implementing the **Signal Protocol** with **Post-Quantum Cryptography (PQC)** from the ground up in **C (C11)**.
+A full-stack one-to-one end-to-end encrypted messaging application implementing the **Signal Protocol** with **Post-Quantum Cryptography (PQC)** from the ground up in **C (C11)**, paired with a zero-knowledge **Node.js + MongoDB Atlas** relay server and a **React + TypeScript** WhatsApp-style chat interface.
 
-> **Zero Built-in Signal Libraries:** This application does **NOT** use `@signalapp/libsignal-client`, `libsignal`, `signal-protocol-javascript`, `signal-cli`, or any official Signal SDK. The protocol state machine, PQXDH key exchange, Double Ratchet, Triple Ratchet, ML-KEM Braid, session vault, and message serialization were implemented by us in C.
+> **Zero Built-in Signal Libraries:** This application does **not** use `@signalapp/libsignal-client`, `libsignal`, `signal-protocol-javascript`, `signal-cli`, or any official Signal SDK. The protocol state machine, PQXDH key exchange, Double Ratchet, Triple Ratchet, ML-KEM Braid, encrypted session vault, and message envelope serialization are implemented from scratch in C.
 
 ---
 
-## 1. Cryptographic Architecture
+## 1. Architecture Overview
 
 ```
 +---------------------------------------------------------------------------------------+
@@ -15,23 +15,23 @@ A complete, production-grade one-to-one messaging application implementing the *
 |   +-----------------------+                    +----------------------------------+   |
 |   |   React + TS Client   |  HTTP / 127.0.0.1  |  C Cryptographic Engine Daemon   |   |
 |   |      (Port 5173)      | <----------------> |           (Port 5005)            |   |
-|   +-----------------------+     (Port 5005)    +----------------------------------+   |
+|   |  + IndexedDB Cache    |                    |  + AES-256-GCM Encrypted Vaults  |   |
+|   +-----------------------+                    +----------------------------------+   |
 |               |                                                  |                    |
-|               | (Relays Ciphertext Envelopes Only)               |                    |
+|               | REST + WebSocket (Ciphertext Envelopes Only)     | (Local E2EE boundary)|
 +---------------|--------------------------------------------------|--------------------+
                 |                                                  |
-                | WebSocket / REST                                 | (Local E2EE boundary)
                 v                                                  v
 +---------------------------------------------------------------------------------------+
-|                             UNTRUSTED RELAY SERVER (Node.js)                          |
+|                   UNTRUSTED RELAY SERVER (Node.js + Express + ws)                     |
 |                                       (Port 3001)                                     |
 |                                                                                       |
-|  * Stores Encrypted Message Envelopes (Zero Plaintext)                                |
-|  * Manages Public Prekey Bundles & Atomic One-Time Prekey (OPK) Allocation            |
-|  * Real-time WebSocket Presence & Relay                                               |
+|  * Zero Plaintext: Stores & relays authenticated ciphertext envelopes only            |
+|  * MongoDB Cloud Atlas persistence (users, public bundles, OPKs, encrypted messages)  |
+|  * Atomic One-Time Prekey (OPK) allocation & real-time WebSocket presence             |
 +---------------------------------------------------------------------------------------+
                 |
-                | (Relays Ciphertext Envelopes Only)
+                | REST + WebSocket (Ciphertext Envelopes Only)
                 v
 +---------------------------------------------------------------------------------------+
 |                                     BOB'S DEVICE                                      |
@@ -39,34 +39,36 @@ A complete, production-grade one-to-one messaging application implementing the *
 |   +-----------------------+                    +----------------------------------+   |
 |   |   React + TS Client   |  HTTP / 127.0.0.1  |  C Cryptographic Engine Daemon   |   |
 |   |      (Port 5173)      | <----------------> |           (Port 5005)            |   |
-|   +-----------------------+     (Port 5005)    +----------------------------------+   |
+|   |  + IndexedDB Cache    |                    |  + AES-256-GCM Encrypted Vaults  |   |
+|   +-----------------------+                    +----------------------------------+   |
 +---------------------------------------------------------------------------------------+
 ```
 
-### Protocol Specifications
+### Cryptographic & Protocol Specifications
 
 1. **PQXDH (Post-Quantum Extended Triple Diffie-Hellman):**
    - **Classical DH:** X25519 (Curve25519).
-   - **Post-Quantum KEM:** NIST FIPS 203 **ML-KEM-1024** (Kyber-1024).
-   - **Key Derivation:** HKDF-SHA-512 transcript binding:
-     $$\text{KM} = 0\text{xFF}^{32} \parallel \text{DH}_1 \parallel \text{DH}_2 \parallel \text{DH}_3 \,[\parallel \text{DH}_4] \parallel \text{SS}_{\text{PQ}}$$
-   - **One-Time Prekeys (OPK):** Atomically consumed from relay server.
+   - **Post-Quantum KEM:** NIST FIPS 203 **ML-KEM-1024**.
+   - **Key Derivation:** HKDF-SHA-512 transcript binding (`0xFF^32 || DH1 || DH2 || DH3 [|| DH4] || SS_PQ`).
+   - **One-Time Prekeys (OPK):** Atomically allocated via MongoDB `findOneAndUpdate`.
 
-2. **Quantum-Resistant Identity Authentication Layer (Extension to Signal PQXDH):**
-   - **Signatures:** NIST FIPS 204 **ML-DSA-65** (Dilithium3).
-   - Authenticates Identity Public Keys, Signed Prekeys (SPK), and Initial Handshake Transcripts.
+2. **Quantum-Resistant Identity Authentication:**
+   - **Signatures:** NIST FIPS 204 **ML-DSA-65**.
+   - Signs Identity Public Keys, Signed Prekeys (SPK), and initial handshake transcripts.
 
 3. **Double Ratchet:**
    - Symmetric KDF chains (Sending & Receiving chains) using HMAC-SHA-256.
    - Asymmetric Diffie-Hellman ratcheting steps using ephemeral X25519 pairs.
-   - Skipped message key store for out-of-order message delivery & replay protection.
+   - Skipped message key store for out-of-order delivery and replay protection.
 
-4. **Triple Ratchet & ML-KEM Braid SCKA:**
+4. **Triple Ratchet & ML-KEM Braid:**
    - ML-KEM-1024 encapsulation keys (1568 bytes) are chunked into 4 slices of 392 bytes and streamed across consecutive messages.
-   - Upon reassembly, an ephemeral post-quantum shared secret is derived and ratcheted into new post-quantum epochs.
+   - Upon reassembly, an ephemeral post-quantum shared secret is ratcheted into new post-quantum epochs.
 
-5. **AEAD Cipher:**
-   - **AES-256-GCM** with 96-bit IV and 128-bit authentication tag.
+5. **AEAD Cipher & Storage Security:**
+   - **Message Encryption:** **AES-256-GCM** with 96-bit IV and 128-bit authentication tag.
+   - **Local Vault Persistence:** Per-user binary vaults (`crypto/bin/vaults/<username>.vault`) encrypted with AES-256-GCM using an HKDF-SHA-512 key derived from the user's password.
+   - **Client History Cache:** Browser **IndexedDB** (`signal_e2ee_<userId>`) stores decrypted messages locally so ratchet keys are never reused on refresh.
 
 ---
 
@@ -74,131 +76,132 @@ A complete, production-grade one-to-one messaging application implementing the *
 
 ```
 Signal-chat-app/
-├── crypto/                  # C Cryptographic Engine Core
-│   ├── include/             # Public API headers (C11)
-│   │   ├── crypto.h         # Low-level primitives (AES-GCM, HKDF, X25519, ML-KEM, ML-DSA)
-│   │   ├── identity.h       # Hybrid identity (X25519 + ML-DSA-65) & Safety Numbers
-│   │   ├── prekey.h         # Signed Prekeys & OPK pool management
-│   │   ├── pqxdh.h          # Hybrid PQXDH handshake
-│   │   ├── double_ratchet.h # Classical Double Ratchet state machine
-│   │   ├── mlkem_braid.h    # ML-KEM Braid chunking & SCKA state machine
-│   │   ├── triple_ratchet.h # Triple Ratchet orchestrator
-│   │   ├── session.h        # Session storage & encrypted vault persistence
-│   │   └── message.h        # JSON envelope serialization & deserialization
-│   ├── src/                 # Protocol implementation sources
-│   ├── pqc/                 # Standard vetted PQC implementations (from PQClean)
-│   │   ├── mlkem1024/       # ML-KEM-1024 C implementation (NIST FIPS 203)
-│   │   ├── mldsa65/         # ML-DSA-65 C implementation (NIST FIPS 204)
-│   │   └── common/          # Keccak/FIPS-202 & secure randombytes
-│   ├── daemon/              # Local HTTP daemon (Winsock HTTP API on port 5005)
+├── crypto/                      # C11 Cryptographic Engine Core
+│   ├── include/                 # Headers (crypto, identity, prekey, pqxdh, ratchets, session, message)
+│   ├── src/                     # Protocol state machine & vault persistence implementations
+│   ├── pqc/                     # Vetted PQClean C implementations (mlkem1024, mldsa65, common)
+│   ├── daemon/                  # Local HTTP daemon (Winsock API on port 5005)
 │   │   └── client_daemon.c
-│   ├── tests/               # Comprehensive unit and integration test suite
-│   │   └── test_suite.c
-│   └── bin/                 # Compiled binaries & OpenSSL DLL
-├── server/                  # Zero-Knowledge Untrusted Relay Server
+│   ├── tests/                   # C unit & protocol test suite (test_suite.c)
+│   └── bin/                     # Compiled Windows daemon binary & OpenSSL 3.x DLL
+├── server/                      # Zero-Knowledge Untrusted Relay Server (TypeScript)
 │   ├── src/
-│   │   ├── server.ts        # Express REST API (Auth, prekey bundles, message relay)
-│   │   ├── ws.ts            # Real-time WebSocket relay server & presence
-│   │   └── db.ts            # SQLite database schema (better-sqlite3)
+│   │   ├── env.ts               # Lightweight .env loader (platform env vars take precedence)
+│   │   ├── db.ts                # MongoDB Atlas connection, indexes, atomic OPK allocation
+│   │   ├── ws.ts                # Real-time WebSocket relay server & presence
+│   │   └── server.ts            # Express REST API (Auth, keys, conversations, message relay)
+│   ├── .env.example             # Server environment variable template
+│   ├── tsconfig.json
 │   └── package.json
-├── client/                  # React + TypeScript Web Application
+├── client/                      # React + TypeScript + Tailwind Web Client
 │   ├── src/
-│   │   ├── components/      # Navbar, Sidebar, ChatArea, AuthModal, SecurityDrawer
-│   │   ├── services/        # api.ts, cryptoEngine.ts, websocket.ts
-│   │   ├── types/           # TypeScript data interfaces
-│   │   └── App.tsx          # Main messaging application
-│   ├── vite.config.ts       # Vite bundler & reverse proxy configuration
+│   │   ├── components/          # Navbar, Sidebar, ChatArea, AuthModal, VaultUnlockModal, SecurityDrawer
+│   │   ├── services/            # api.ts, cryptoEngine.ts, localStore.ts (IndexedDB), websocket.ts
+│   │   ├── types/               # TypeScript interfaces
+│   │   └── App.tsx              # Two-panel WhatsApp-style encrypted chat UI
+│   ├── .env.example             # Frontend environment variable template
+│   ├── vite.config.ts
 │   └── package.json
-├── start-daemon.bat         # Launch script for C Crypto Daemon
-├── start-server.bat         # Launch script for Relay Server
-└── start-client.bat         # Launch script for React Frontend
+├── tests/                       # End-to-end integration test suites (PowerShell)
+│   ├── test_persistence_lifecycle.ps1
+│   └── test_conversation_dashboard.ps1
+├── render.yaml                  # Render Blueprint for relay Web Service + frontend Static Site
+├── start-daemon.bat             # Launch script for C Crypto Daemon
+├── start-server.bat             # Launch script for Relay Server
+└── start-client.bat             # Launch script for React Frontend
 ```
 
 ---
 
-## 3. How to Run the Application
+## 3. Local Setup & Running the Application
 
 ### Prerequisites
+- **Node.js:** v20+ (tested on v22) and `npm`.
+- **MongoDB Atlas** (or MongoDB connection URI).
+- **GCC Compiler (optional, only if recompiling C code):** MinGW-w64 with OpenSSL 3.x (`-lcrypto -ladvapi32 -lbcrypt -lws2_32`). Prebuilt `crypto/bin/client_daemon.exe` is included for Windows.
 
-- **GCC Compiler:** MinGW-w64 with OpenSSL 3.x libraries (`-lcrypto -lws2_32 -lbcrypt`).
-- **Node.js:** v18+ and `npm`.
+### 1. Install Dependencies & Configure Environment Files
 
-### Quick Start (3 Terminals or Batch Scripts)
+```powershell
+# Server setup
+cd server
+npm install
+copy .env.example .env
+# Edit server/.env and set MONGODB_URI, MONGODB_DB_NAME, JWT_SECRET, CORS_ORIGIN
+npm run build
 
-#### Terminal 1: C Cryptographic Daemon
-```bat
-start-daemon.bat
+# Client setup
+cd ..\client
+npm install
+copy .env.example .env
 ```
-*(Runs on `http://127.0.0.1:5005`)*
 
-#### Terminal 2: Untrusted Relay Server
-```bat
-start-server.bat
-```
-*(Runs on `http://localhost:3001` and `ws://localhost:3001/ws`)*
+### 2. Start All 3 Services (in Order)
 
-#### Terminal 3: React Web Client
-```bat
-start-client.bat
-```
-*(Runs on `http://localhost:5173`)*
+Open 3 terminals (or run the `.bat` scripts on Windows):
 
-Open your browser at `http://localhost:5173` to register users and begin quantum-secure chat!
+1. **Terminal 1 — C Cryptographic Engine Daemon (`http://127.0.0.1:5005`):**
+   ```bat
+   start-daemon.bat
+   ```
+2. **Terminal 2 — Relay Server (`http://localhost:3001`, `ws://localhost:3001/ws`):**
+   ```bat
+   start-server.bat
+   ```
+3. **Terminal 3 — React Frontend (`http://localhost:5173`):**
+   ```bat
+   start-client.bat
+   ```
+
+Open **`http://localhost:5173`** in two browser windows/profiles, register two users, search to start a chat, and verify your 60-digit Safety Number under **Security**.
 
 ---
 
-## 4. Running the C Cryptographic Engine Test Suite
+## 4. Running Tests
 
-The C test suite tests all 8 core layers:
+### C Cryptographic Engine Test Suite
+
+Compile and run `crypto/tests/test_suite.c` (with `crypto/tests/libcrypto-3-x64.dll` in the directory):
 
 ```powershell
 cd crypto\tests
 .\test_suite.exe
 ```
 
-Expected output:
-```
-=======================================================
-   C CRYPTOGRAPHIC ENGINE TEST SUITE FOR SIGNAL E2EE   
-   Algorithms: X25519, ML-KEM-1024, ML-DSA-65,         
-               AES-256-GCM, HKDF-SHA-512, Braid, TR   
-=======================================================
+Covers all 8 core layers: classical primitives, ML-KEM-1024 / ML-DSA-65, identity & prekeys, PQXDH handshake, Double Ratchet, ML-KEM Braid & Triple Ratchet, envelope serialization, and encrypted vault persistence.
 
-=== Running Cryptographic Primitives Tests ===
-[+] PASSED: Cryptographic Primitives (X25519, HKDF, AES-GCM)
+### End-to-End Integration Suites (Relay + MongoDB Atlas + C Daemon)
 
-=== Running Post-Quantum Primitives Tests ===
-[+] PASSED: Post-Quantum Primitives (ML-KEM-1024, ML-DSA-65)
+With the C daemon (`:5005`) and relay server (`:3001`) running:
 
-=== Running Identity & Prekey Tests ===
-[+] PASSED: Identity, Fingerprints and Prekey Bundle Verification
-
-=== Running PQXDH Handshake Tests ===
-[+] PASSED: PQXDH Initial Key Agreement (Hybrid X25519 + ML-KEM-1024 + ML-DSA-65 Auth)
-
-=== Running Double Ratchet Tests ===
-[+] PASSED: Double Ratchet (DH steps, chain keys, skipped keys, out-of-order handling, replay defense)
-
-=== Running ML-KEM Braid & Triple Ratchet Tests ===
-[+] PASSED: ML-KEM Braid SCKA Chunking & Triple Ratchet Root Ratcheting
-
-=== Running Message Envelope Serialization Tests ===
-[+] PASSED: Message JSON Envelope Serialization & Deserialization
-
-=== Running Client Vault Persistence Tests ===
-[+] PASSED: Client Encrypted Vault File Persistence and Session Restoration
-
-=======================================================
-TEST SUMMARY: 8 passed, 0 failed
-=======================================================
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\test_persistence_lifecycle.ps1
+powershell -ExecutionPolicy Bypass -File tests\test_conversation_dashboard.ps1
 ```
 
 ---
 
-## 5. Security & Privacy Guarantees
+## 5. Cloud Deployment (Render + MongoDB Atlas)
 
-1. **Zero-Knowledge Untrusted Relay:** The backend never receives plaintext or user private keys. All payload encryption/decryption happens strictly inside the local C engine daemon.
-2. **Forward Secrecy & Break-in Recovery:** Guaranteed on a per-message basis via the Double Ratchet.
-3. **Post-Quantum Security:** Continuous forward secrecy against quantum adversaries via ML-KEM-1024 Braid ratcheting.
-4. **Identity Verification:** 60-digit Safety Numbers derived symmetrically via SHA-512 over hybrid public identity keys.
+The repository includes [render.yaml](render.yaml) to deploy the backend and frontend on **Render**:
 
+1. In **MongoDB Atlas -> Network Access**, allow Render outbound connections (`0.0.0.0/0`).
+2. Deploy **Relay Server** (`server/`):
+   - Build command: `npm install --include=dev && npm run build`
+   - Start command: `npm start`
+   - Health check path: `/api/health`
+   - Env vars: `NODE_ENV=production`, `MONGODB_URI`, `MONGODB_DB_NAME=SignalChatApp`, `JWT_SECRET`, `CORS_ORIGIN`
+3. Deploy **Frontend** (`client/` as Static Site, publish `dist`):
+   - Build command: `npm install --include=dev && npm run build`
+   - Env vars: `VITE_API_URL`, `VITE_WS_URL` (`wss://...`), `VITE_CRYPTO_DAEMON_URL=http://127.0.0.1:5005`
+
+> **Note:** Because encryption keys and plaintext never leave the user's device, each user connecting through the web UI requires the local C cryptographic daemon running on `127.0.0.1:5005`.
+
+---
+
+## 6. Security & Privacy Guarantees
+
+1. **Zero-Knowledge Untrusted Relay:** The Node.js server and MongoDB database never receive plaintext messages or private cryptographic keys.
+2. **Forward Secrecy & Break-In Recovery:** Guaranteed per message via the Double Ratchet.
+3. **Post-Quantum Security:** Initial PQXDH agreement plus continuous ML-KEM-1024 Braid ratcheting.
+4. **Identity Verification:** Symmetric 60-digit Safety Numbers derived via SHA-512 over both users' hybrid public identity keys (`X25519 + ML-DSA-65`).
