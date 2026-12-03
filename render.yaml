@@ -1,0 +1,40 @@
+services:
+  # 1. Relay Server (Node.js + Express + WebSockets + MongoDB Atlas)
+  - type: web
+    name: signal-chat-relay
+    runtime: node
+    rootDir: server
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: SignalChatApp
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        sync: false
+
+  # 2. React Frontend (Static Site)
+  - type: web
+    name: signal-chat-client
+    runtime: static
+    rootDir: client
+    buildCommand: npm install --include=dev && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_URL
+        sync: false
+      - key: VITE_WS_URL
+        sync: false
+      - key: VITE_CRYPTO_DAEMON_URL
+        value: http://127.0.0.1:5005

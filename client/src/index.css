@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+/* Custom signal color palette as CSS theme tokens */
+@theme {
+  --color-signal-50: #f0f7ff;
+  --color-signal-100: #e0effe;
+  --color-signal-200: #bae0fd;
+  --color-signal-300: #7cc7fb;
+  --color-signal-400: #38a8f7;
+  --color-signal-500: #0f8beb;
+  --color-signal-600: #026dc7;
+  --color-signal-700: #0357a1;
+  --color-signal-800: #074a85;
+  --color-signal-900: #0c3f6e;
+  --color-signal-950: #082849;
+
+  --color-quantum-purple: #8b5cf6;
+  --color-quantum-teal: #14b8a6;
+  --color-quantum-emerald: #10b981;
+  --color-quantum-dark: #0f172a;
+  --color-quantum-slate: #1e293b;
+}
+
+@layer base {
+  body {
+    @apply bg-slate-950 text-slate-100 antialiased font-sans;
+    selection-color: #fff;
+    selection-background-color: var(--color-signal-500);
+  }
+}
+
+/* Custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
