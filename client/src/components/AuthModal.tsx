@@ -32,15 +32,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
 
         setCryptoStep('Unlocking encrypted local cryptographic vault...');
         // Unlock persistent C engine vault using user's password
-        await CryptoEngineService.unlockVault(res.user.username, password);
-
-        // Check if public keys exist on server; if not uploaded yet (new device), publish bundle
         try {
-          await ApiService.fetchPrekeyBundle(res.user.id);
-        } catch {
-          setCryptoStep('Publishing quantum-authenticated public bundle...');
-          const bundle = await CryptoEngineService.getPublicBundle(res.user.username);
-          await ApiService.uploadKeyBundle(bundle);
+          await CryptoEngineService.unlockVault(res.user.username, password);
+
+          // Check if public keys exist on server; if not uploaded yet (new device), publish bundle
+          try {
+            await ApiService.fetchPrekeyBundle(res.user.id);
+          } catch {
+            setCryptoStep('Publishing quantum-authenticated public bundle...');
+            const bundle = await CryptoEngineService.getPublicBundle(res.user.username);
+            await ApiService.uploadKeyBundle(bundle);
+          }
+        } catch (daemonErr: any) {
+          // Local crypto engine unreachable ("Failed to fetch"): don't block login.
+          // Keep the password so App.tsx's 5s auto-heal unlocks the vault once the engine is up.
+          if (daemonErr instanceof TypeError) {
+            console.warn('Crypto engine unreachable, continuing login:', daemonErr);
+            CryptoEngineService.setSessionVaultKey(res.user.username, password);
+          } else {
+            throw daemonErr; // e.g. wrong vault password still shows an error
+          }
         }
 
         onSuccess(res.user);
@@ -219,4 +230,3 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
     </div>
   );
 };
-
