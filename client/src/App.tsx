@@ -31,6 +31,7 @@ export const App: React.FC = () => {
   const [messages, setMessages] = useState<DecryptedMessage[]>([]);
   const [searchResults, setSearchResults] = useState<User[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
 
   const [showSecurityDrawer, setShowSecurityDrawer] = useState(false);
@@ -38,28 +39,46 @@ export const App: React.FC = () => {
   const [verifiedContacts, setVerifiedContacts] = useState<Record<string, boolean>>({});
   const [isVaultLocked, setIsVaultLocked] = useState(false);
 
-  const ensureVaultUnlocked = async (username: string): Promise<boolean> => {
+  const checkVaultAndHeal = async (username: string): Promise<'unlocked' | 'locked' | 'offline'> => {
     try {
       const status = await CryptoEngineService.checkStatus(username);
       setEngineOnline(true);
       if (status.unlocked) {
         setIsVaultLocked(false);
-        return true;
+        return 'unlocked';
       }
       if (CryptoEngineService.getSessionVaultKey(username)) {
         try {
           await CryptoEngineService.unlockVault(username);
           setIsVaultLocked(false);
-          return true;
+          return 'unlocked';
         } catch {
           // Saved session password rejected or expired
         }
       }
       setIsVaultLocked(true);
-      return false;
+      return 'locked';
     } catch {
       setEngineOnline(false);
-      return false;
+      return 'offline';
+    }
+  };
+
+  const ensureVaultUnlocked = async (username: string): Promise<boolean> => {
+    const state = await checkVaultAndHeal(username);
+    return state === 'unlocked';
+  };
+
+  const ensurePublicBundleUploaded = async (user: User) => {
+    try {
+      await ApiService.fetchPrekeyBundle(user.id);
+    } catch {
+      try {
+        const bundle = await CryptoEngineService.getPublicBundle(user.username);
+        await ApiService.uploadKeyBundle(bundle);
+      } catch (e) {
+        console.warn('Auto key bundle upload note:', e);
+      }
     }
   };
 
@@ -71,7 +90,10 @@ export const App: React.FC = () => {
         .then(async (res) => {
           await LocalStoreService.init(res.user.id);
           setCurrentUser(res.user);
-          await ensureVaultUnlocked(res.user.username);
+          const unlocked = await ensureVaultUnlocked(res.user.username);
+          if (unlocked) {
+            await ensurePublicBundleUploaded(res.user);
+          }
           wsClient.connect(token);
         })
         .catch(() => {
@@ -81,7 +103,7 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // 2. Poll C Engine status & auto-heal vault unlock if daemon restarted
+  // 2. Poll C Engine status & auto-heal vault unlock + missing key bundle if daemon comes online
   useEffect(() => {
     const checkEngine = async () => {
       if (!currentUser) {
@@ -90,13 +112,17 @@ export const App: React.FC = () => {
           .catch(() => setEngineOnline(false));
         return;
       }
-      await ensureVaultUnlocked(currentUser.username);
+      const prevOffline = !engineOnline;
+      const state = await checkVaultAndHeal(currentUser.username);
+      if (state === 'unlocked' && prevOffline) {
+        await ensurePublicBundleUploaded(currentUser);
+      }
     };
 
     checkEngine();
     const interval = setInterval(checkEngine, 5000);
     return () => clearInterval(interval);
-  }, [currentUser]);
+  }, [currentUser, engineOnline]);
 
   // 3. Load contacts
   const loadContacts = async (autoSelectFirst: boolean = false) => {
@@ -486,12 +512,16 @@ export const App: React.FC = () => {
   };
 
   // 6. Send Message
-  const handleSendMessage = async (text: string) => {
-    if (!currentUser || !activeContact) return;
+  const handleSendMessage = async (text: string): Promise<boolean> => {
+    if (!currentUser || !activeContact) return false;
 
-    const unlocked = await ensureVaultUnlocked(currentUser.username);
-    if (!unlocked) {
-      return;
+    const vaultState = await checkVaultAndHeal(currentUser.username);
+    if (vaultState === 'offline') {
+      alert('Local C Crypto Engine (http://127.0.0.1:5005) is offline or blocked by your browser. Run start-daemon.bat on your PC and allow local network access, then try again.');
+      return false;
+    }
+    if (vaultState === 'locked') {
+      return false;
     }
 
     setIsSending(true);
@@ -593,16 +623,19 @@ export const App: React.FC = () => {
       });
 
       loadContacts(false);
+      return true;
     } catch (err: any) {
       console.error('Failed to send message:', err);
       if (String(err?.message || '').toLowerCase().includes('vault is locked')) {
         setMessages((prev) => prev.filter((m) => m.id !== tempId));
         setIsVaultLocked(true);
+        return false;
       } else {
         setMessages((prev) =>
           prev.map((m) => (m.id === tempId ? { ...m, delivery_status: 'failed' } : m))
         );
         alert('Failed to send message: ' + (err.message || 'Encryption error'));
+        return true;
       }
     } finally {
       setIsSending(false);
@@ -611,16 +644,15 @@ export const App: React.FC = () => {
 
   // 7. Search Users
   const handleSearch = async (query: string) => {
-    if (!query.trim()) {
-      setSearchResults([]);
-      return;
-    }
     setIsSearching(true);
+    setSearchError(null);
     try {
       const res = await ApiService.searchUsers(query);
-      setSearchResults(res.users);
-    } catch (err) {
+      setSearchResults(res.users || []);
+    } catch (err: any) {
       console.error('Search error:', err);
+      setSearchResults([]);
+      setSearchError(err?.message || 'Failed to search registered users');
     } finally {
       setIsSearching(false);
     }
@@ -723,6 +755,7 @@ export const App: React.FC = () => {
               searchResults={searchResults}
               onSearch={handleSearch}
               isSearching={isSearching}
+              searchError={searchError}
               onOpenSecurity={handleOpenSecurity}
               onLogout={handleLogout}
             />
@@ -738,6 +771,7 @@ export const App: React.FC = () => {
                 onOpenSecurity={handleOpenSecurity}
                 onBack={() => setActiveContact(null)}
                 isSending={isSending}
+                engineOnline={engineOnline}
                 safetyNumber={securityInfo?.safety_number}
               />
             </div>
@@ -751,8 +785,12 @@ export const App: React.FC = () => {
                 Welcome! Start a new conversation by finding someone.
               </p>
               <div className="flex items-center space-x-2 text-xs text-slate-500 font-mono">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span>End-to-End Encrypted • Post-Quantum Triple Ratchet</span>
+                <span className={`w-2 h-2 rounded-full ${engineOnline ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+                <span>
+                  {engineOnline
+                    ? 'End-to-End Encrypted • Post-Quantum Triple Ratchet'
+                    : 'Local C Crypto Engine (port 5005) offline — start start-daemon.bat'}
+                </span>
               </div>
             </div>
           )}

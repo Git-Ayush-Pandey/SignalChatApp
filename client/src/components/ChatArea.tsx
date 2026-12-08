@@ -6,10 +6,11 @@ interface ChatAreaProps {
   currentUser: User;
   contact: Contact;
   messages: DecryptedMessage[];
-  onSendMessage: (text: string) => Promise<void>;
+  onSendMessage: (text: string) => Promise<boolean>;
   onOpenSecurity: () => void;
   onBack?: () => void;
   isSending: boolean;
+  engineOnline?: boolean;
   safetyNumber?: string;
   isKeyChanged?: boolean;
 }
@@ -22,6 +23,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onOpenSecurity,
   onBack,
   isSending,
+  engineOnline = true,
   safetyNumber,
   isKeyChanged,
 }) => {
@@ -40,8 +42,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     e.preventDefault();
     if (!inputText.trim() || isSending) return;
     const text = inputText.trim();
-    setInputText('');
-    await onSendMessage(text);
+    const sent = await onSendMessage(text);
+    if (sent) {
+      setInputText('');
+    }
   };
 
   return (
@@ -81,6 +85,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Engine Offline Banner */}
+      {!engineOnline && (
+        <div className="p-3 bg-amber-500/10 border-b border-amber-500/20 text-amber-300 text-xs flex items-center space-x-2 px-4 sm:px-6 z-10">
+          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            <strong>Local Crypto Engine Offline:</strong> Cannot reach <code className="font-mono">127.0.0.1:5005</code>. Run <code className="font-mono">start-daemon.bat</code> on your PC and allow local network access to send or decrypt messages.
+          </span>
+        </div>
+      )}
 
       {/* Safety Alert if identity key changed */}
       {isKeyChanged && (

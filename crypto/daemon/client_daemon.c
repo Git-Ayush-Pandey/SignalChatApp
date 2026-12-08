@@ -108,6 +108,7 @@ static void send_http_response(SOCKET sock, int status_code, const char *status_
         "Access-Control-Allow-Origin: *\r\n"
         "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
         "Access-Control-Allow-Headers: Content-Type, X-User-Profile\r\n"
+        "Access-Control-Allow-Private-Network: true\r\n"
         "Connection: close\r\n\r\n",
         status_code, status_text, content_type, body_len);
 

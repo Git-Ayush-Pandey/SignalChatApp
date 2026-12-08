@@ -25,6 +25,7 @@ interface SidebarProps {
   searchResults: User[];
   onSearch: (q: string) => void;
   isSearching: boolean;
+  searchError?: string | null;
   onOpenSecurity?: () => void;
   onLogout?: () => void;
 }
@@ -63,6 +64,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   searchResults,
   onSearch,
   isSearching,
+  searchError,
   onOpenSecurity,
   onLogout,
 }) => {
@@ -332,13 +334,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span>Matching Users ({searchResults.length})</span>
             </div>
 
-            {searchResults.length === 0 ? (
+            {searchError ? (
+              <div className="p-4 m-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs text-center">
+                {searchError}
+              </div>
+            ) : searchResults.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400 space-y-2">
                 <Users className="w-8 h-8 text-slate-400 mx-auto" />
                 <p>
-                  {userSearchQuery.trim()
+                  {isSearching
+                    ? 'Searching registered users...'
+                    : userSearchQuery.trim()
                     ? `No registered users found matching "${userSearchQuery}"`
-                    : 'Type a name or username above to find someone.'}
+                    : 'No other registered users found yet.'}
                 </p>
               </div>
             ) : (

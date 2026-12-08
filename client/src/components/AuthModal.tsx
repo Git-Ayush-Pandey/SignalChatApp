@@ -70,12 +70,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
         });
 
         setCryptoStep('Generating ML-DSA-65 & ML-KEM-1024 identity vault in C engine...');
-        // Unlock/create fresh encrypted vault for new user
-        await CryptoEngineService.unlockVault(res.user.username, password);
-        const bundle = await CryptoEngineService.getPublicBundle(res.user.username);
+        try {
+          // Unlock/create fresh encrypted vault for new user
+          await CryptoEngineService.unlockVault(res.user.username, password);
+          const bundle = await CryptoEngineService.getPublicBundle(res.user.username);
 
-        setCryptoStep('Publishing quantum-authenticated public bundle...');
-        await ApiService.uploadKeyBundle(bundle);
+          setCryptoStep('Publishing quantum-authenticated public bundle...');
+          await ApiService.uploadKeyBundle(bundle);
+        } catch (daemonErr: any) {
+          if (daemonErr instanceof TypeError) {
+            console.warn('Crypto engine unreachable during registration, saving session key for auto-heal:', daemonErr);
+            CryptoEngineService.setSessionVaultKey(res.user.username, password);
+          } else {
+            localStorage.removeItem('signal_jwt_token');
+            throw daemonErr;
+          }
+        }
 
         onSuccess(res.user);
       }
